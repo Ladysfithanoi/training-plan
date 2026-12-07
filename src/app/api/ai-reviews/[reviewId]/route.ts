@@ -2,14 +2,21 @@
  * POST /api/ai-reviews/[reviewId]
  * ─────────────────────────────────────────────────────────────────────────────
  * Act on a stored AI review.
- *   { action: 'apply', changeIds: string[] } — apply the ticked changes to the
- *       meso's base rows, keeping what is needed to undo each one.
- *   { action: 'revert' }  — undo an applied review, newest change first.
+ *   { action: 'apply', changeIds: string[], mode?: 'split' | 'shared' }
+ *       — apply the ticked changes to the meso's base rows, keeping what is
+ *       needed to undo each one.
+ *         mode 'shared': change the block itself (every athlete on it).
+ *         mode 'split' : first copy the block for THIS athlete only — move them
+ *                        and their logged sessions onto the copy — then change
+ *                        the copy. Other athletes keep the original block.
+ *       Someone who cannot edit the block (not its author / admin) can still
+ *       split: the copy is theirs.
+ *   { action: 'revert' }  — undo an applied review, newest change first. It
+ *       does not undo a split; the athlete stays on their own copy.
  *   { action: 'dismiss' } — close a proposal without changing anything.
  *
- * Changes land in the shared block, so applying / reverting needs edit rights
- * on the block (admin or its author). Uses the service-role client after those
- * checks; workout logs are never touched.
+ * Uses the service-role client after the access checks. Logged sets are never
+ * changed; a split only re-points this athlete's sessions to the copied mesos.
  */
 
 import { requireStaff } from '@/lib/auth'
@@ -19,6 +26,9 @@ import { orderLabelFor } from '@/lib/aiBlock'
 import { declinedDescriptions } from '@/lib/aiReview'
 import type { ReviewChange, ReviewProposal } from '@/lib/aiReview'
 import { canCoachAthlete, canEditBlock, isMissingTable, MISSING_TABLE_MESSAGE } from '@/lib/aiReviewAccess'
+import { copyBlock, CopyBlockError } from '@/lib/copyBlock'
+import type { CopyBlockResult } from '@/lib/copyBlock'
+import { resolveUniqueName } from '@/lib/blockName'
 import type { Profile } from '@/types'
 
 type Ctx = { params: Promise<{ reviewId: string }> }
@@ -37,7 +47,7 @@ export async function POST(request: Request, ctx: Ctx) {
   }
 
   const { reviewId } = await ctx.params
-  const body = (await request.json().catch(() => ({}))) as { action?: string; changeIds?: unknown }
+  const body = (await request.json().catch(() => ({}))) as { action?: string; changeIds?: unknown; mode?: string }
   const db = createAdminClient()
 
   const { data: review, error } = await db.from('ai_plan_reviews').select(REVIEW_COLS).eq('id', reviewId).maybeSingle()
@@ -71,15 +81,16 @@ export async function POST(request: Request, ctx: Ctx) {
     return Response.json({ error: 'action phải là apply, revert hoặc dismiss.' }, { status: 400 })
   }
 
-  if (!(await canEditBlock(db, caller, review.block_id))) {
-    return Response.json(
-      { error: 'Chỉ người tạo khối tập (hoặc quản trị viên) mới áp dụng được thay đổi vào khối tập này.' },
-      { status: 403 },
-    )
-  }
+  const isBlockEditor = await canEditBlock(db, caller, review.block_id)
 
   // ── Revert ─────────────────────────────────────────────────────────────────
   if (body.action === 'revert') {
+    if (!isBlockEditor) {
+      return Response.json(
+        { error: 'Chỉ người tạo khối tập (hoặc quản trị viên) mới hoàn tác được.' },
+        { status: 403 },
+      )
+    }
     if (review.status !== 'applied') return Response.json({ error: 'Chỉ hoàn tác được bản đã áp dụng.' }, { status: 409 })
     const steps = (Array.isArray(review.undo) ? review.undo : []) as Undo[]
     for (const step of [...steps].reverse()) {
@@ -111,7 +122,7 @@ export async function POST(request: Request, ctx: Ctx) {
   // The meso must still be the one the review read.
   const { data: program } = await db
     .from('user_programs')
-    .select('current_phase_id')
+    .select('id, block_id, current_phase_id')
     .eq('user_id', review.athlete_id)
     .eq('status', 'active')
     .order('assigned_at', { ascending: false })
@@ -124,13 +135,62 @@ export async function POST(request: Request, ctx: Ctx) {
     )
   }
 
+  // ── Shared block → split it for this athlete, or change it for everyone ───
+  const { count: activeOnBlock } = await db
+    .from('user_programs')
+    .select('id', { count: 'exact', head: true })
+    .eq('block_id', review.block_id)
+    .eq('status', 'active')
+  const shared = (activeOnBlock ?? 0) > 1
+  const canAuthor = caller.role === 'admin' || caller.role === 'coach'
+
+  // Not the block's author → the only option is a private copy.
+  const split = !isBlockEditor || (shared && body.mode !== 'shared')
+  if (!split && !isBlockEditor) {
+    return Response.json({ error: 'Bạn không có quyền sửa khối tập này.' }, { status: 403 })
+  }
+  if (split && !canAuthor) {
+    return Response.json({ error: 'Tài khoản trải nghiệm không tạo được khối tập riêng.' }, { status: 403 })
+  }
+
+  let phaseId = review.phase_id as string
+  let targets = chosen
+  let splitInfo: (CopyBlockResult & { name: string; fromBlockId: string }) | null = null
+
+  if (split) {
+    try {
+      splitInfo = await splitBlockForAthlete(db, {
+        blockId:       review.block_id as string,
+        athleteId:     review.athlete_id as string,
+        userProgramId: program.id as string,
+        callerId:      caller.id,
+      })
+    } catch (err) {
+      const msg = err instanceof CopyBlockError ? err.message : 'Không tách được khối tập riêng.'
+      console.error('[ai-review apply] split failed:', err)
+      return Response.json({ error: msg }, { status: 500 })
+    }
+    phaseId = splitInfo.phaseIdMap.get(phaseId) ?? phaseId
+    targets = chosen.map(c => ({
+      ...c,
+      phase_exercise_id: c.phase_exercise_id ? (splitInfo!.peIdMap.get(c.phase_exercise_id) ?? null) : null,
+      day_id:            c.day_id ? (splitInfo!.dayKeyMap.get(c.day_id) ?? null) : null,
+    }))
+    // The review now belongs to the athlete's own copy (revert + "stale" check).
+    await db.from('ai_plan_reviews').update({
+      block_id: splitInfo.blockId,
+      phase_id: phaseId,
+      proposal: { ...proposal, split: { fromBlockId: splitInfo.fromBlockId, blockId: splitInfo.blockId, name: splitInfo.name } },
+    }).eq('id', reviewId)
+  }
+
   const undo: Undo[] = []
   const applied: string[] = []
   const failed: string[] = []
 
-  for (const c of chosen) {
+  for (const c of targets) {
     try {
-      const step = await applyChange(db, review.phase_id as string, c)
+      const step = await applyChange(db, phaseId, c)
       undo.push(step)
       applied.push(c.id)
     } catch (err) {
@@ -141,7 +201,10 @@ export async function POST(request: Request, ctx: Ctx) {
 
   if (applied.length === 0) {
     return Response.json(
-      { error: 'Không áp dụng được thay đổi nào — giáo án có thể đã bị sửa sau khi rà soát. Hãy chạy rà soát mới.' },
+      {
+        error: 'Không áp dụng được thay đổi nào — giáo án có thể đã bị sửa sau khi rà soát. Hãy chạy rà soát mới.' +
+          (splitInfo ? ` (Học viên đã được chuyển sang khối riêng "${splitInfo.name}".)` : ''),
+      },
       { status: 409 },
     )
   }
@@ -156,7 +219,61 @@ export async function POST(request: Request, ctx: Ctx) {
 
   const res = await respond()
   const json = await res.json()
-  return Response.json({ ...json, failed })
+  return Response.json({ ...json, failed, split: splitInfo ? { blockId: splitInfo.blockId, name: splitInfo.name } : null })
+}
+
+/**
+ * Copy a shared block for one athlete and move them onto it. The copy belongs
+ * to the athlete's coach (profiles.created_by), so an admin splitting a coach's
+ * student does not lock that coach out of it; staff reviewing their own
+ * training own their copy. Their active
+ * program points at the copy (same meso, same start dates) and every session
+ * they logged in the block's mesos is re-pointed to the copied meso, so the
+ * logging screens keep showing their history.
+ */
+async function splitBlockForAthlete(
+  db: ReturnType<typeof createAdminClient>,
+  args: { blockId: string; athleteId: string; userProgramId: string; callerId: string },
+) {
+  const [{ data: block }, { data: athlete }, { data: names }] = await Promise.all([
+    db.from('training_blocks').select('name, description').eq('id', args.blockId).single(),
+    db.from('profiles').select('full_name, email, created_by').eq('id', args.athleteId).single(),
+    db.from('training_blocks').select('name'),
+  ])
+  const who = athlete?.full_name?.trim() || athlete?.email?.split('@')[0] || 'học viên'
+  const name = resolveUniqueName(`${block?.name ?? 'Khối tập'} (${who})`, names ?? [])
+
+  const ownerId = args.athleteId === args.callerId
+    ? args.callerId
+    : ((athlete?.created_by as string | null) ?? args.callerId)
+  const copy = await copyBlock(db, args.blockId, name, block?.description ?? null, ownerId)
+
+  const { data: up } = await db
+    .from('user_programs')
+    .select('current_phase_id')
+    .eq('id', args.userProgramId)
+    .single()
+  const newPhase = up?.current_phase_id ? copy.phaseIdMap.get(up.current_phase_id) ?? null : null
+
+  const { error: upErr } = await db
+    .from('user_programs')
+    .update({ block_id: copy.blockId, current_phase_id: newPhase })
+    .eq('id', args.userProgramId)
+  if (upErr) {
+    await db.from('training_blocks').delete().eq('id', copy.blockId)
+    throw new CopyBlockError(`Không chuyển được học viên sang khối riêng: ${upErr.message}`)
+  }
+
+  for (const [oldPhase, nextPhase] of copy.phaseIdMap) {
+    const { error } = await db
+      .from('workout_sessions')
+      .update({ phase_id: nextPhase })
+      .eq('user_id', args.athleteId)
+      .eq('phase_id', oldPhase)
+    if (error) console.error('[ai-review split] moving sessions failed:', error)
+  }
+
+  return { ...copy, name, fromBlockId: args.blockId }
 }
 
 /** Apply one change; returns what undoes it. Throws when the row is gone. */

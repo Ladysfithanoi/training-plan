@@ -96,6 +96,8 @@ export async function GET(_req: Request, ctx: Ctx) {
     hasProgram: !!program?.current_phase_id,
     currentPhaseId: program?.current_phase_id ?? null,
     canEdit: await canEditBlock(db, caller, program?.block_id ?? null),
+    // Admins and coaches may always split the block into a private copy.
+    canSplit: caller.role === 'admin' || caller.role === 'coach',
     sharedWith,
     hasWeekOverrides,
   })

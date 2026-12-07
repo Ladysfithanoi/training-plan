@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/Button'
 import { cn, formatDate } from '@/lib/utils'
 import { describeChange } from '@/lib/aiReview'
@@ -15,7 +16,7 @@ import type { ReviewChange, ReviewProposal } from '@/lib/aiReview'
 type Review = {
   id:          string
   status:      'proposed' | 'applied' | 'reverted' | 'dismissed'
-  proposal:    ReviewProposal & { dropped?: number }
+  proposal:    ReviewProposal & { dropped?: number; split?: { blockId: string; name: string } }
   applied:     string[]
   created_at:  string
   applied_at:  string | null
@@ -28,6 +29,7 @@ type Info = {
   hasProgram:       boolean
   currentPhaseId?:  string | null
   canEdit?:         boolean
+  canSplit?:        boolean
   sharedWith?:      number
   hasWeekOverrides?: boolean
   setupError?:      string
@@ -50,6 +52,7 @@ const STATUS_VI: Record<Review['status'], string> = {
 }
 
 export function AiReviewPanel({ athleteId }: { athleteId: string }) {
+  const router = useRouter()
   const [info, setInfo]       = useState<Info | null>(null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [note, setNote]       = useState('')
@@ -57,6 +60,8 @@ export function AiReviewPanel({ athleteId }: { athleteId: string }) {
   const [busy, setBusy]       = useState<string | null>(null)
   const [error, setError]     = useState<string | null>(null)
   const [picked, setPicked]   = useState<Record<string, Set<string>>>({})
+  /** Per open review: split the shared block, or change it for everyone. */
+  const [mode, setMode]       = useState<Record<string, 'split' | 'shared'>>({})
 
   async function load() {
     try {
@@ -99,17 +104,21 @@ export function AiReviewPanel({ athleteId }: { athleteId: string }) {
     }
   }
 
-  async function act(review: Review, action: 'apply' | 'revert' | 'dismiss') {
+  async function act(review: Review, action: 'apply' | 'revert' | 'dismiss', applyMode: 'split' | 'shared' = 'split') {
     setBusy(review.id)
     setError(null)
     try {
       const res = await fetch(`/api/ai-reviews/${review.id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, changeIds: [...(picked[review.id] ?? [])] }),
+        body: JSON.stringify({ action, changeIds: [...(picked[review.id] ?? [])], mode: applyMode }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) { setError(data.error ?? `Lỗi máy chủ (${res.status})`); return }
+      if (data.split?.name) {
+        // The athlete moved to a new block — refresh the server-rendered page too.
+        router.refresh()
+      }
       if (Array.isArray(data.failed) && data.failed.length > 0) {
         setError(`${data.failed.length} thay đổi không áp dụng được (bài tập có thể đã bị sửa hoặc xoá).`)
       }
@@ -181,7 +190,7 @@ export function AiReviewPanel({ athleteId }: { athleteId: string }) {
 
         {(info.sharedWith ?? 0) > 1 && (
           <p className="text-[11px] text-amber">
-            ⚠ Khối tập này đang giao cho {info.sharedWith} học viên — thay đổi áp dụng sẽ ảnh hưởng tất cả họ.
+            ⚠ Khối tập này đang giao cho {info.sharedWith} học viên. Khi áp dụng, bạn chọn tách khối riêng cho học viên này hay sửa cho cả nhóm.
           </p>
         )}
         {info.hasWeekOverrides && (
@@ -276,27 +285,86 @@ export function AiReviewPanel({ athleteId }: { athleteId: string }) {
                 <p className="text-[11px] text-amber">Học viên đã sang giai đoạn khác — đề xuất này không còn áp dụng được.</p>
               )}
 
-              {isOpen && (
-                <div className="flex flex-wrap gap-2">
-                  {info.canEdit ? (
-                    <Button
-                      type="button"
-                      size="sm"
-                      loading={busy === r.id}
-                      disabled={busy !== null || sel.size === 0 || !!stale}
-                      onClick={() => void act(r, 'apply')}
-                    >
-                      Áp dụng {sel.size} thay đổi
-                    </Button>
-                  ) : (
-                    <span className="text-[11px] text-ink/45 self-center">
-                      Chỉ người tạo khối tập (hoặc quản trị viên) mới áp dụng được.
-                    </span>
-                  )}
-                  <Button type="button" size="sm" variant="secondary" disabled={busy !== null} onClick={() => void act(r, 'dismiss')}>
-                    Bỏ qua đề xuất
-                  </Button>
-                </div>
+              {isOpen && (() => {
+                const shared = (info.sharedWith ?? 0) > 1
+                // Not the block's author → the only way is a private copy.
+                const mustSplit = !info.canEdit
+                const canApply = info.canEdit || info.canSplit
+                const effectiveMode: 'split' | 'shared' = mustSplit ? 'split' : (mode[r.id] ?? 'split')
+                const willSplit = mustSplit || (shared && effectiveMode === 'split')
+                return (
+                  <div className="space-y-3">
+                    {canApply && shared && info.canEdit && (
+                      <fieldset className="rounded-xl border border-ink/10 px-3 py-2.5 space-y-2">
+                        <legend className="px-1 text-[11px] font-semibold text-ink/60">
+                          Khối tập đang giao cho {info.sharedWith} học viên
+                        </legend>
+                        <label className="flex items-start gap-2 text-xs text-ink/75 cursor-pointer">
+                          <input
+                            type="radio"
+                            name={`mode-${r.id}`}
+                            checked={effectiveMode === 'split'}
+                            onChange={() => setMode(prev => ({ ...prev, [r.id]: 'split' }))}
+                            className="mt-0.5 accent-amber"
+                          />
+                          <span>
+                            <span className="font-semibold text-ink">Tách khối riêng cho học viên này rồi áp dụng</span>
+                            <span className="block text-[11px] text-ink/50">
+                              Học viên được chuyển sang một bản sao của khối (giữ nguyên giai đoạn, tuần và lịch sử đã ghi).
+                              Những học viên khác giữ nguyên khối cũ.
+                            </span>
+                          </span>
+                        </label>
+                        <label className="flex items-start gap-2 text-xs text-ink/75 cursor-pointer">
+                          <input
+                            type="radio"
+                            name={`mode-${r.id}`}
+                            checked={effectiveMode === 'shared'}
+                            onChange={() => setMode(prev => ({ ...prev, [r.id]: 'shared' }))}
+                            className="mt-0.5 accent-amber"
+                          />
+                          <span>
+                            <span className="font-semibold text-ink">Áp dụng cho cả {info.sharedWith} học viên</span>
+                            <span className="block text-[11px] text-ink/50">Sửa thẳng vào khối tập dùng chung.</span>
+                          </span>
+                        </label>
+                      </fieldset>
+                    )}
+                    {canApply && mustSplit && (
+                      <p className="text-[11px] text-ink/55">
+                        Bạn không phải người tạo khối tập này, nên học viên sẽ được chuyển sang một bản sao riêng
+                        do bạn quản lý rồi mới áp dụng thay đổi. Khối gốc giữ nguyên.
+                      </p>
+                    )}
+                    <div className="flex flex-wrap gap-2">
+                      {canApply ? (
+                        <Button
+                          type="button"
+                          size="sm"
+                          loading={busy === r.id}
+                          disabled={busy !== null || sel.size === 0 || !!stale}
+                          onClick={() => void act(r, 'apply', effectiveMode)}
+                        >
+                          {willSplit ? `Tách khối riêng & áp dụng ${sel.size} thay đổi` : `Áp dụng ${sel.size} thay đổi`}
+                        </Button>
+                      ) : (
+                        <span className="text-[11px] text-ink/45 self-center">
+                          Tài khoản trải nghiệm chỉ xem được đề xuất, không áp dụng được.
+                        </span>
+                      )}
+                      <Button type="button" size="sm" variant="secondary" disabled={busy !== null} onClick={() => void act(r, 'dismiss')}>
+                        Bỏ qua đề xuất
+                      </Button>
+                    </div>
+                  </div>
+                )
+              })()}
+
+              {r.status === 'applied' && p.split && (
+                <p className="text-[11px] text-ink/55">
+                  Học viên đã được chuyển sang khối riêng <span className="font-semibold text-ink">“{p.split.name}”</span>.
+                  Hoàn tác chỉ trả lại các thay đổi bài tập; học viên vẫn ở khối riêng này.
+                </p>
               )}
 
               {r.status === 'applied' && info.canEdit && (
