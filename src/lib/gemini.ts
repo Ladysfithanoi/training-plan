@@ -28,7 +28,7 @@ const COOLDOWN_RATE_LIMIT_MS  = 90 * 1000            // per-minute limit
 const COOLDOWN_DAILY_QUOTA_MS = 6 * 60 * 60 * 1000   // per-day quota
 const COOLDOWN_REJECTED_MS    = 60 * 60 * 1000       // invalid / unauthorised key
 
-const PER_ATTEMPT_TIMEOUT_MS = 45_000
+const PER_ATTEMPT_TIMEOUT_MS = 90_000
 /** Don't start another attempt with less than this left before the deadline. */
 const MIN_TIME_FOR_ATTEMPT_MS = 8_000
 /** Pause before retrying after Google says the model is overloaded. */
@@ -83,7 +83,7 @@ function errorMessage(body: string): string {
  * API keys. Resolves to the parsed JSON; throws GeminiError otherwise.
  */
 export async function generateGeminiJson(opts: GenerateOptions): Promise<unknown> {
-  const deadline = Date.now() + (opts.budgetMs ?? 55_000)
+  const deadline = Date.now() + (opts.budgetMs ?? 170_000)
   const primaryModel = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL
   const models = primaryModel === FALLBACK_MODEL ? [primaryModel] : [primaryModel, FALLBACK_MODEL]
   const db = createAdminClient()

@@ -568,8 +568,18 @@ export function ProgramBuilder({
                   )}
                 </div>
               </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {/* In / lưu PDF — mở trang in riêng (không có thanh bên) */}
+                <a
+                  href={`/print/blocks/${selectedBlock.id}`}
+                  target="_blank"
+                  rel="noopener"
+                  className="inline-flex h-8 items-center rounded-lg px-3 text-xs font-medium text-ink hover:bg-ink/6 transition-colors"
+                >
+                  In giáo án
+                </a>
               {canEdit(selectedBlock) && (
-                <div className="flex items-center gap-1 shrink-0">
+                <>
                   <Button
                     type="button"
                     size="sm"
@@ -587,8 +597,9 @@ export function ProgramBuilder({
                   >
                     Xoá khối tập
                   </Button>
-                </div>
+                </>
               )}
+              </div>
             </div>
 
             {/* Phase timeline */}

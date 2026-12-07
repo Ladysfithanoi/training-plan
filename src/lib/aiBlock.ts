@@ -43,6 +43,8 @@ export interface AiBlockAnswers {
   equipment:       AiEquipment
   focusMuscles:    string[]
   limitations:     string
+  /** Exercises / kinds of training the client will not do. */
+  dislikes:        string
   notes:           string
 }
 
@@ -115,6 +117,7 @@ export const DEFAULT_AI_ANSWERS: AiBlockAnswers = {
   equipment:       'full_gym',
   focusMuscles:    [],
   limitations:     '',
+  dislikes:        '',
   notes:           '',
 }
 
@@ -163,6 +166,7 @@ export function sanitizeAnswers(raw: unknown): AiBlockAnswers {
       ? [...new Set(r.focusMuscles.filter((m): m is string => typeof m === 'string' && focusAllowed.includes(m)))]
       : [],
     limitations:     text(r.limitations, 300),
+    dislikes:        text(r.dislikes, 300),
     notes:           text(r.notes, 500),
   }
 }
@@ -216,6 +220,7 @@ Sessions:
 - Day "type" must fit the split: fullbody → "fullbody"; upper_lower → "upper" or "lower"; ppl → "push", "pull" or "legs". Use "other" only for a session that fits none of these.
 - Give each day a short Vietnamese label that tells sessions apart (e.g. "Toàn thân A", "Thân trên 1", "Đẩy 2").
 - Order exercises as they are performed: heavy multi-joint lifts first, isolation work last.
+- Keep "why" and "note" short; long prose slows the answer down.
 - Exercises per session by session length: 45 min → 4–5, 60 min → 5–6, 75 min → 6–7, 90 min → 7–8.
 
 Prescription:
@@ -225,7 +230,9 @@ Prescription:
 - rir (reps in reserve): beginners 3 → 2 across the block; intermediate and advanced 3 → 1. Never 0 for a beginner.
 - rep_ranges of a phase: the 1–3 rep zones that phase uses (e.g. 6–10 and 10–15).
 - Respect injuries and limitations: leave out movements that load the affected area and choose a safer alternative from the library.
-- note: one short coaching cue in Vietnamese (technique, tempo or rest), at most 120 characters. Use "" when there is nothing useful to say.`
+- Respect dislikes: never program an exercise or kind of training the client says they will not do — a plan they will not follow has failed.
+- note: one short coaching cue in Vietnamese (technique, tempo or rest), at most 120 characters, shown to the client. Use "" when there is nothing useful to say.
+- why: one short Vietnamese sentence for the COACH (at most 100 characters) on why this exercise, here, at this prescription. Write it for every exercise of the FIRST training phase and for any exercise that appears for the first time in a later phase; use "" for repeats.`
 
 /** A, B … Z, A2, B2 … — the STT label of the n-th exercise of a day (0-based). */
 export function orderLabelFor(index: number): string {
@@ -244,6 +251,8 @@ const briefOf = <T extends string>(options: Option<T>[], value: T) =>
 export function buildPrompt(
   answers: AiBlockAnswers,
   library: AiLibraryExercise[],
+  /** Optional: revise this plan following the coach's instruction. */
+  revision?: { plan: AiPlan; instruction: string },
 ): { system: string; prompt: string; refToId: Map<string, string> } {
   const refToId = new Map<string, string>()
   const lines = library.map((e, i) => {
@@ -263,6 +272,7 @@ export function buildPrompt(
     `- Equipment: ${briefOf(EQUIPMENT_OPTIONS, answers.equipment)}`,
     `- Priority muscle groups: ${answers.focusMuscles.length > 0 ? answers.focusMuscles.join(', ') : 'none — balanced development'}`,
     `- Injuries / limitations: ${answers.limitations || 'none reported'}`,
+    `- Dislikes (do not program these): ${answers.dislikes || 'none'}`,
     answers.notes ? `- Extra notes from the coach: ${answers.notes}` : null,
   ].filter(Boolean).join('\n')
 
@@ -274,12 +284,34 @@ export function buildPrompt(
       : '- Block name: propose a short Vietnamese name that reflects the goal',
   ].join('\n')
 
+  const revisionPart: string[] = []
+  if (revision) {
+    const refOf = new Map([...refToId.entries()].map(([ref, id]) => [id, ref]))
+    const planLines = [`Name: ${revision.plan.name}`]
+    for (const ph of revision.plan.phases) {
+      planLines.push(`## ${ph.name} [${ph.phase_type}] ${ph.duration_weeks} weeks · ${ph.split_type} · rep zones ${ph.rep_ranges.map(r => `${r.min}-${r.max}`).join(', ') || '-'}`)
+      for (const d of ph.days) {
+        planLines.push(`  - ${d.label} (${d.type}): ` + d.exercises
+          .map(e => `${refOf.get(e.exercise_id) ?? '?'} ${e.name} ${e.sets}x${e.rep_min}-${e.rep_max} RIR${e.rir}`)
+          .join('; '))
+      }
+    }
+    revisionPart.push(
+      'CURRENT PLAN (you wrote this earlier; exercise codes refer to the library below)',
+      planLines.join('\n'), '',
+      "COACH'S REQUESTED CHANGES",
+      revision.instruction, '',
+      'Return the COMPLETE revised block in the same format. Apply the requested changes and keep everything else as it is, unless a change forces an adjustment (e.g. weekly volume). Keep the block structure above unless the coach asks to change it.', '',
+    )
+  }
+
   const prompt = [
     'CLIENT PROFILE', profile, '',
     'BLOCK STRUCTURE', structure, '',
+    ...revisionPart,
     'EXERCISE LIBRARY (code | name | equipment type | movement pattern | muscle groups)',
     lines.join('\n'), '',
-    'Design the training block now.',
+    revision ? 'Write the revised training block now.' : 'Design the training block now.',
   ].join('\n')
 
   return { system: SYSTEM_PROMPT, prompt, refToId }
@@ -332,6 +364,7 @@ export const PLAN_SCHEMA: Record<string, unknown> = {
                       rep_max: { type: 'integer', minimum: 1, maximum: 30 },
                       rir:     { type: 'integer', minimum: 0, maximum: 5 },
                       note:    { type: 'string' },
+                      why:     { type: 'string', description: 'For the coach: why this exercise here. Empty for repeats.' },
                     },
                     required: ['ref', 'sets', 'rep_min', 'rep_max', 'rir', 'note'],
                   },
@@ -359,6 +392,8 @@ export interface AiPlanExercise {
   rep_max:     number
   rir:         number
   note:        string | null
+  /** For the coach: why the AI chose this exercise (preview only, not saved). */
+  why?:        string | null
 }
 
 export interface AiPlanDay {
@@ -444,6 +479,7 @@ export function sanitizePlan(
           rep_max:     repMax,
           rir:         int(e.rir, 0, 10, 2),
           note:        text(e.note, 300) || null,
+          why:         text(e.why, 200) || null,
         })
       }
       if (exercises.length === 0) continue

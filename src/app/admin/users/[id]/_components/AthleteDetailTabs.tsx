@@ -3,6 +3,11 @@
 import { useState } from 'react'
 import { cn, formatDate } from '@/lib/utils'
 import { WeeklyVolumeChart } from './WeeklyVolumeChart'
+import { AiReviewPanel } from './AiReviewPanel'
+import { ActivityHeatmap } from '@/components/stats/ActivityHeatmap'
+import type { ActivityDay } from '@/components/stats/ActivityHeatmap'
+import { BodyMap } from '@/components/stats/BodyMap'
+import type { BodyMapEntry } from '@/components/stats/BodyMap'
 import { computeAllTimeSummary, computeSessionVolume, computeSessionWorkingSets } from '@/lib/volumeLoad'
 import type { WeeklyVolumePoint } from '@/lib/volumeLoad'
 import type { PhaseExercise } from '@/types'
@@ -60,6 +65,9 @@ type SessionRow = {
 }
 
 interface AthleteDetailTabsProps {
+  athleteId: string
+  heatmapDays: ActivityDay[]
+  bodyMapEntries: BodyMapEntry[]
   userProgram: UserProgram | null
   phaseExercises: PhaseExercise[]
   sessions: SessionRow[]
@@ -165,16 +173,20 @@ function PaginationFooter({
 }
 
 export function AthleteDetailTabs({
+  athleteId,
+  heatmapDays,
+  bodyMapEntries,
   userProgram,
   phaseExercises,
   sessions,
   weeklyVolumeData,
 }: AthleteDetailTabsProps) {
-  const [tab, setTab] = useState<'log' | 'volume'>('log')
+  const [tab, setTab] = useState<'log' | 'volume' | 'ai'>('log')
 
   const tabs = [
     { key: 'log'    as const, label: 'Nhật ký tập luyện' },
     { key: 'volume' as const, label: 'Tiến độ Thể tích' },
+    { key: 'ai'     as const, label: '✨ AI rà soát' },
   ]
 
   return (
@@ -213,8 +225,17 @@ export function AthleteDetailTabs({
 
       {/* ── Tab 2: Tiến độ Thể tích ──────────────────────────────────────── */}
       {tab === 'volume' && (
-        <VolumeTab weeklyVolumeData={weeklyVolumeData} />
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-ink/10 bg-white p-5 space-y-8">
+            <ActivityHeatmap days={heatmapDays} />
+            <BodyMap entries={bodyMapEntries} />
+          </div>
+          <VolumeTab weeklyVolumeData={weeklyVolumeData} />
+        </div>
       )}
+
+      {/* ── Tab 3: AI rà soát giáo án ─────────────────────────────────────── */}
+      {tab === 'ai' && <AiReviewPanel athleteId={athleteId} />}
     </div>
   )
 

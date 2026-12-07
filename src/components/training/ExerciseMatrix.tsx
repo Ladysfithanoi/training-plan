@@ -6,6 +6,7 @@ import { computeIntraSessionGuidance, firstSetTargetHint } from '@/lib/autoregul
 import type { ProgressionCue } from '@/lib/autoregulation'
 import type { PrevWeekRef } from '@/lib/weekReference'
 import { TechniqueButton } from './TechniqueButton'
+import { TrainingTools } from './TrainingTools'
 import type { PhaseExercise } from '@/types'
 
 // ─── Shared matrix types (used by Coach + Guest training views) ───────────────
@@ -203,8 +204,25 @@ export function ExerciseMatrix(props: ExerciseMatrixProps) {
     </span>
   )
 
+  // Every set already saved in this scope — TrainingTools starts the rest
+  // timer when a new id appears (i.e. a set was just logged).
+  const loggedSetIds: string[] = []
+  for (const pe of rows) {
+    for (let n = 1; n <= MAX_SETS; n++) {
+      const id = getCell(grid, activeSets, pe.exercise_id, n).setId
+      if (id) loggedSetIds.push(id)
+    }
+  }
+
   return (
     <>
+      {/* Giữ màn hình sáng + đồng hồ nghỉ giữa hiệp (ẩn khi chỉ xem) */}
+      <TrainingTools
+        active={!readOnly && !sessionCompleted}
+        loggedSetIds={loggedSetIds}
+        scopeKey={scopeKey}
+      />
+
       {/* ══════════════════════════════════════════════════════════════════════
           DESKTOP — full table grid (md and up)
       ══════════════════════════════════════════════════════════════════════ */}

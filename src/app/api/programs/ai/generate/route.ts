@@ -5,7 +5,9 @@
  * Nothing is written to the database here — the plan is returned for preview
  * and only saved by POST /api/programs/ai/create once the coach confirms.
  *
- * Body:     { answers: AiBlockAnswers }
+ * Body:     { answers: AiBlockAnswers, revise?: { plan: AiPlan, instruction: string } }
+ *           With `revise`, the AI rewrites that plan following the coach's
+ *           instruction ("đổi squat thành split squat") instead of starting over.
  * Response: { plan: AiPlan, dropped: number, equipmentRelaxed: boolean }
  */
 
@@ -20,11 +22,12 @@ import {
   PLAN_SCHEMA,
   MIN_LIBRARY_SIZE,
 } from '@/lib/aiBlock'
-import type { AiLibraryExercise } from '@/lib/aiBlock'
+import type { AiLibraryExercise, AiPlan } from '@/lib/aiBlock'
 import type { ExerciseType } from '@/types'
 
-// Generating a whole block can take a while; 60s is the most every Vercel plan allows.
-export const maxDuration = 60
+// Gemini can queue requests for tens of seconds; give it room to try several keys.
+// (Vercel Hobby with Fluid compute allows up to 300 s.)
+export const maxDuration = 180
 
 export async function POST(request: Request) {
   try { await requireContentAuthor() } catch {
@@ -33,6 +36,10 @@ export async function POST(request: Request) {
 
   const body = await request.json().catch(() => ({}))
   const answers = sanitizeAnswers((body as { answers?: unknown }).answers)
+  const reviseRaw = (body as { revise?: { plan?: unknown; instruction?: unknown } }).revise
+  const instruction = typeof reviseRaw?.instruction === 'string'
+    ? reviseRaw.instruction.replace(/\s+/g, ' ').trim().slice(0, 600)
+    : ''
 
   // ── Exercise library (the only exercises the model may use) ────────────────
   const supabase = await createClient()
@@ -63,8 +70,32 @@ export async function POST(request: Request) {
     )
   }
 
-  const { library, relaxed } = filterLibraryByEquipment(fullLibrary, answers.equipment)
-  const { system, prompt, refToId } = buildPrompt(answers, library)
+  const filtered = filterLibraryByEquipment(fullLibrary, answers.equipment)
+  const relaxed = filtered.relaxed
+  let library = filtered.library
+
+  // ── Revision: re-check the previous plan against the real library ──────────
+  let revision: { plan: AiPlan; instruction: string } | undefined
+  if (reviseRaw && instruction) {
+    const fullById = new Map(fullLibrary.map(e => [e.id, e]))
+    const { plan: previous } = sanitizePlan(reviseRaw.plan, entry => {
+      const ex = fullById.get(String(entry.exercise_id ?? ''))
+      return ex ? { id: ex.id, name: ex.name } : null
+    })
+    if (!previous) {
+      return Response.json({ error: 'Bản khối tập cần sửa không hợp lệ. Hãy tạo lại.' }, { status: 400 })
+    }
+    // Exercises already in the plan stay addressable even if the equipment
+    // filter would exclude them.
+    const inLibrary = new Set(library.map(e => e.id))
+    const extra = previous.phases.flatMap(p => p.days.flatMap(d => d.exercises))
+      .map(e => fullById.get(e.exercise_id))
+      .filter((e): e is AiLibraryExercise => !!e && !inLibrary.has(e.id))
+    library = [...library, ...[...new Map(extra.map(e => [e.id, e])).values()]]
+    revision = { plan: previous, instruction }
+  }
+
+  const { system, prompt, refToId } = buildPrompt(answers, library, revision)
   const byId = new Map(library.map(e => [e.id, e]))
 
   // ── Ask Gemini ─────────────────────────────────────────────────────────────
@@ -94,6 +125,7 @@ export async function POST(request: Request) {
   }
 
   if (answers.blockName) plan.name = answers.blockName
+  else if (revision) plan.name = revision.plan.name
 
   return Response.json({ plan, dropped, equipmentRelaxed: relaxed })
 }

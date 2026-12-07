@@ -4,6 +4,7 @@ import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import { AthleteDetailTabs } from './_components/AthleteDetailTabs'
 import { computeWeeklyVolumes } from '@/lib/volumeLoad'
+import { loadActivityData } from '@/lib/activityData'
 import type { WeeklyVolumePoint } from '@/lib/volumeLoad'
 import type { Profile, PhaseExercise, Exercise } from '@/types'
 
@@ -112,6 +113,12 @@ export default async function AthleteDetailPage({
     })),
   )
 
+  // ── Lịch tập 12 tháng + bản đồ nhóm cơ (tab Tiến độ) ──────────────────────
+  const activity = await loadActivityData(supabase, id).catch(err => {
+    console.error('Athlete activity data error:', err)
+    return { heatmapDays: [], bodyMapEntries: [] }
+  })
+
   return (
     <div className="space-y-6">
       {/* ── Breadcrumb ──────────────────────────────────────────────────────── */}
@@ -155,10 +162,13 @@ export default async function AthleteDetailPage({
 
       {/* ── Tabbed detail view ─────────────────────────────────────────────── */}
       <AthleteDetailTabs
+        athleteId={id}
         userProgram={userProgram as never}
         phaseExercises={phaseExercises}
         sessions={sessions as never}
         weeklyVolumeData={weeklyVolumeData}
+        heatmapDays={activity.heatmapDays}
+        bodyMapEntries={activity.bodyMapEntries}
       />
     </div>
   )

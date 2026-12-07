@@ -4,6 +4,9 @@ import { VolumeChart } from './_components/VolumeChart'
 import { ExerciseProgress } from './_components/ExerciseProgress'
 import { E1rmChart } from './_components/E1rmChart'
 import { ProgramAuditCard } from './_components/ProgramAuditCard'
+import { ActivityHeatmap } from '@/components/stats/ActivityHeatmap'
+import { BodyMap } from '@/components/stats/BodyMap'
+import { loadActivityData } from '@/lib/activityData'
 import { classifyPhaseCategory } from '@/lib/progression'
 import {
   countLoggedZones,
@@ -38,6 +41,13 @@ export default async function ProgressPage() {
   let repZoneAudit: RepZoneAudit | null = null
   let volumeAdequacy: VolumeAdequacyResult | null = null
   let repZonePhaseName = ''
+  let activity: Awaited<ReturnType<typeof loadActivityData>> = { heatmapDays: [], bodyMapEntries: [] }
+
+  try {
+    activity = await loadActivityData(supabase, user.id)
+  } catch (err) {
+    console.error('Progress page activity data error:', err)
+  }
 
   try {
     // ── Calendar setup ────────────────────────────────────────────────────────
@@ -334,6 +344,14 @@ export default async function ProgressPage() {
           </CardBody>
         </Card>
       </div>
+
+      {/* ── Lịch tập 12 tháng + bản đồ nhóm cơ ────────────────────────────── */}
+      <Card>
+        <CardBody className="space-y-8">
+          <ActivityHeatmap days={activity.heatmapDays} />
+          <BodyMap entries={activity.bodyMapEntries} />
+        </CardBody>
+      </Card>
 
       {/* ── Weekly volume chart ─────────────────────────────────────────────── */}
       <Card>

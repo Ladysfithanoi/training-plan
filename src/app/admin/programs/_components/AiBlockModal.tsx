@@ -99,6 +99,8 @@ export function AiBlockModal({ open, onClose, onCreated }: Props) {
   /** The equipment filter left too few exercises, so the whole library was used. */
   const [equipmentRelaxed, setEquipmentRelaxed] = useState(false)
   const [error, setError]     = useState<string | null>(null)
+  /** "Sửa bằng lời" — the coach's instruction for revising the previewed plan. */
+  const [instruction, setInstruction] = useState('')
 
   const busy = step === 'generating' || step === 'creating'
 
@@ -121,14 +123,18 @@ export function AiBlockModal({ open, onClose, onCreated }: Props) {
     onClose()
   }
 
-  async function generate() {
+  async function generate(revise = false) {
     setStep('generating')
     setError(null)
     try {
       const res = await fetch('/api/programs/ai/generate', {
         method:  'POST',
         headers: { 'Content-Type': 'application/json' },
-        body:    JSON.stringify({ answers }),
+        body:    JSON.stringify(
+          revise && plan
+            ? { answers, revise: { plan, instruction } }
+            : { answers },
+        ),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok || !data.plan) {
@@ -139,6 +145,7 @@ export function AiBlockModal({ open, onClose, onCreated }: Props) {
       setPlan(data.plan as AiPlan)
       setDropped(Number(data.dropped) || 0)
       setEquipmentRelaxed(!!data.equipmentRelaxed)
+      if (revise) setInstruction('')
       setStep('preview')
     } catch (err) {
       console.error('AI generate error:', err)
@@ -192,7 +199,7 @@ export function AiBlockModal({ open, onClose, onCreated }: Props) {
           <div>
             <p className="text-sm font-semibold text-ink">AI đang dựng khối tập…</p>
             <p className="text-xs text-ink/45 mt-1">
-              Có thể mất tới một phút. Vui lòng không đóng cửa sổ này.
+              Thường mất 30–60 giây, lúc Gemini đông có thể lâu hơn. Vui lòng không đóng cửa sổ này.
             </p>
           </div>
         </div>
@@ -287,6 +294,17 @@ export function AiBlockModal({ open, onClose, onCreated }: Props) {
               rows={2}
               maxLength={300}
               placeholder="vd: đau khớp gối phải khi squat sâu, thoát vị đĩa đệm L4-L5…"
+              className={textareaClass}
+            />
+          </Question>
+
+          <Question label="Bài hoặc kiểu tập không thích" hint="(không bắt buộc)">
+            <textarea
+              value={answers.dislikes}
+              onChange={e => set('dislikes', e.target.value)}
+              rows={2}
+              maxLength={300}
+              placeholder="vd: ghét burpee và bài nhảy, không thích tập trên máy chạy, ngại squat với tạ đòn…"
               className={textareaClass}
             />
           </Question>
@@ -386,6 +404,9 @@ export function AiBlockModal({ open, onClose, onCreated }: Props) {
                                   {ex.sets} × {ex.rep_min}–{ex.rep_max} · RIR {ex.rir}
                                 </span>
                               </div>
+                              {ex.why && (
+                                <p className="pl-7 text-[11px] text-amber/80 leading-snug">💡 {ex.why}</p>
+                              )}
                               {ex.note && (
                                 <p className="pl-7 text-[11px] text-ink/45 leading-snug">📝 {ex.note}</p>
                               )}
@@ -399,6 +420,31 @@ export function AiBlockModal({ open, onClose, onCreated }: Props) {
               </div>
             ))}
           </div>
+
+          <div className="rounded-xl border border-ink/10 bg-ink/[0.02] p-3 space-y-2">
+            <p className="text-xs font-semibold text-ink">Muốn sửa gì? Nói bằng lời</p>
+            <textarea
+              value={instruction}
+              onChange={e => setInstruction(e.target.value)}
+              rows={2}
+              maxLength={600}
+              placeholder="vd: đổi Back Squat thành Bulgarian Split Squat; buổi thứ 2 ngắn hơn; thêm một bài cho vai sau…"
+              className={textareaClass}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              disabled={step === 'creating' || !instruction.trim()}
+              onClick={() => void generate(true)}
+            >
+              ✨ Sửa theo yêu cầu
+            </Button>
+          </div>
+
+          <p className="text-[11px] text-ink/45 leading-relaxed">
+            💡 là lý do AI chọn bài (chỉ để bạn đọc, không lưu vào khối tập); 📝 là ghi chú học viên sẽ thấy.
+          </p>
 
           <p className="text-[11px] text-ink/45 leading-relaxed">
             Đây là bản đề xuất của AI — hãy rà lại trước khi giao cho người tập. Sau khi tạo, bạn chỉnh
